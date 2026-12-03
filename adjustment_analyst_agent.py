@@ -243,6 +243,22 @@ class SelfImprovementEngine:
         notes: str,
         veto_reasons: Optional[List[str]] = None
     ):
+        history = self.data.setdefault("adjustment_history", [])
+        # Idempotency guard: avoid duplicate same-minute entries for identical trade/action/approval
+        if history:
+            last = history[-1]
+            if (
+                last.get("trade_id") == trade_id
+                and last.get("action") == action
+                and last.get("is_approved") == is_approved
+            ):
+                try:
+                    elapsed = (datetime.now() - datetime.fromisoformat(last["timestamp"])).total_seconds()
+                    if abs(elapsed) < 120:
+                        return
+                except Exception:
+                    pass
+
         event = {
             "timestamp": datetime.now().isoformat(),
             "trade_id": trade_id,
@@ -253,7 +269,7 @@ class SelfImprovementEngine:
             "notes": notes,
             "veto_reasons": veto_reasons or []
         }
-        self.data.setdefault("adjustment_history", []).append(event)
+        history.append(event)
         stats = self.data.setdefault("performance_stats", {})
         stats["total_proposals_audited"] = stats.get("total_proposals_audited", 0) + 1
         if not is_approved:

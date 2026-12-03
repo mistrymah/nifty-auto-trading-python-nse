@@ -200,34 +200,34 @@ class UltimateStrategyEngine:
         total_gex = intel.get("total_gex", 0.0)
 
         if not any(any(base_strat in s for base_strat in ["DOUBLE_DIAGONAL", "CALENDAR"]) for s in active_strategies):
-            # ── INTEGRATED MULTI-FACTOR BIASING MATRIX ───────────────────────
-            # Combines:
+            # ── INTEGRATED INSTITUTIONAL BIASING MATRIX ───────────────────────
+            # Anchored strictly to institutional flow (Kronos ML is advisory-only
+            # due to 46.8% empirical hit rate & overnight gap blindness):
             #   1. Institutional Dealer GEX Profile (Pinning vs Explosive)
             #   2. 25-Delta Volatility Skew (Put IV - Call IV)
-            #   3. Kronos ML Price Projection
             
             # Case 1: Positive GEX Pinning & Balanced Volatility Skew
-            if "PINNING" in gex_regime and abs(skew) <= 2.0 and abs(ml_change) <= 60:
+            if "PINNING" in gex_regime and abs(skew) <= 2.0:
                 candidates.append({
                     "strategy": "DOUBLE_DIAGONAL",
                     "strikes": [spot_rounded],
-                    "reasoning": f"GEX Pinning ({total_gex:+.2f}B) + Neutral Vol Skew ({skew:+.1f}%) + ML ({ml_change:+.1f} pts). Centered ATM Double Diagonal.",
+                    "reasoning": f"GEX Pinning ({total_gex:+.2f}B) + Neutral Vol Skew ({skew:+.1f}%) | ML Advisory ({ml_change:+.1f} pts). Centered ATM Double Diagonal.",
                     "ml_forecast": ml_change
                 })
-            # Case 2: Bullish Skew (Call Greed Skew < -2.0% OR ML Rally > +60 pts)
-            elif (skew < -2.0 and ml_change >= -20) or ml_change > 60:
+            # Case 2: Bullish Skew (Call Greed Skew < -2.0%)
+            elif skew < -2.0:
                 candidates.append({
                     "strategy": "DOUBLE_DIAGONAL",
                     "strikes": [spot_rounded + 50],
-                    "reasoning": f"Bullish Biased: Vol Skew ({skew:+.1f}% {sentiment}) + ML ({ml_change:+.1f} pts). Seeding Bull-skewed Double Diagonal.",
+                    "reasoning": f"Bullish Biased: Vol Skew ({skew:+.1f}% {sentiment}) | ML Advisory ({ml_change:+.1f} pts). Seeding Bull-skewed Double Diagonal.",
                     "ml_forecast": ml_change
                 })
-            # Case 3: Bearish Skew (Put Fear Skew > +2.0% OR ML Drop < -60 pts)
-            elif (skew > 2.0 and ml_change <= 20) or ml_change < -60:
+            # Case 3: Bearish Skew (Put Fear Skew > +2.0%)
+            elif skew > 2.0:
                 candidates.append({
                     "strategy": "DOUBLE_DIAGONAL",
                     "strikes": [spot_rounded - 50],
-                    "reasoning": f"Bearish Biased: Vol Skew ({skew:+.1f}% {sentiment}) + ML ({ml_change:+.1f} pts). Seeding Bear-skewed Double Diagonal.",
+                    "reasoning": f"Bearish Biased: Vol Skew ({skew:+.1f}% {sentiment}) | ML Advisory ({ml_change:+.1f} pts). Seeding Bear-skewed Double Diagonal.",
                     "ml_forecast": ml_change
                 })
             # Case 4: Default Safe ATM
@@ -235,7 +235,7 @@ class UltimateStrategyEngine:
                 candidates.append({
                     "strategy": "DOUBLE_DIAGONAL",
                     "strikes": [spot_rounded],
-                    "reasoning": f"Balanced Dynamics: GEX ({total_gex:+.2f}B) | Skew ({skew:+.1f}%) | ML ({ml_change:+.1f} pts). Centered ATM Double Diagonal.",
+                    "reasoning": f"Balanced Dynamics: GEX ({total_gex:+.2f}B) | Skew ({skew:+.1f}%) | ML Advisory ({ml_change:+.1f} pts). Centered ATM Double Diagonal.",
                     "ml_forecast": ml_change
                 })
             

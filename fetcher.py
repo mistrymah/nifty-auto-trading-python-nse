@@ -112,6 +112,7 @@ class UpstoxFetcher:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "Accept-Encoding": "gzip, deflate",
         }
         self.session.headers.update(self.headers)
 

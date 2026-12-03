@@ -381,12 +381,7 @@ class UltimateExecutionManager:
                         
                         # ---> THETA PRUNING LOGIC (JUICE EXTRACTION & ROLLING) <---
                         if "SELL" in leg['type'] and current_price <= (leg['entry_price'] * 0.20):
-                            harvested_profit = (leg["entry_price"] - current_price) * 65 * leg['qty']
-                            active["realized_pnl"] = active.get("realized_pnl", 0.0) + harvested_profit
-                            current_pnl += harvested_profit
-                            print(f"🔪 [THETA PRUNING] Closed {leg['type']} {leg['strike']} @ {current_price:.2f} (Locked: ₹{harvested_profit:.2f})")
-                            
-                            # ROLL FORWARD LOGIC
+                            # Find replacement short leg BEFORE closing old short leg so we never leave far longs naked
                             target_premium = leg['entry_price'] * 0.50
                             best_opt = None
                             min_diff = float('inf')
@@ -405,6 +400,11 @@ class UltimateExecutionManager:
                                             best_opt = opt
                             
                             if best_opt:
+                                harvested_profit = (leg["entry_price"] - current_price) * 65 * leg['qty']
+                                active["realized_pnl"] = active.get("realized_pnl", 0.0) + harvested_profit
+                                current_pnl += harvested_profit
+                                print(f"🔪 [THETA PRUNING] Closed {leg['type']} {leg['strike']} @ {current_price:.2f} (Locked: ₹{harvested_profit:.2f})")
+
                                 new_price = best_opt.call_price if is_call else best_opt.put_price
                                 new_leg = {
                                     "type": leg['type'],
@@ -417,8 +417,9 @@ class UltimateExecutionManager:
                                 active["net_credit_debit"] += new_price
                                 active["total_orders"] = active.get("total_orders", len(active["legs"])) + 2 # 1 close, 1 new open
                                 print(f"🔄 [ROLL FORWARD] Sold new {new_leg['type']} at {new_leg['strike']} to collect ₹{new_price:.2f} more juice!")
-                                
-                            continue # Old leg is pruned, do not add it back
+                                continue # Old leg replaced cleanly
+                            else:
+                                print(f"⏸️ [PRUNE SKIPPED] {leg['type']} {leg['strike']} <= 20% premium, but no safe roll-forward strike found. Keeping leg to prevent naked far-long exposure.")
                             
                         if "BUY" in leg['type']:
                             pnl = (current_price - leg["entry_price"]) * 65 * leg['qty']
@@ -623,13 +624,15 @@ class UltimateExecutionManager:
         print("\n" + "=" * W)
         print(f"📊 WEEKLY CAMPAIGN SUMMARY")
         print("=" * W)
+        open_legs_pnl = current_running_pnl - active.get("realized_pnl", 0.0)
         print(f"Total Trades           : {total_idx}  ({len(closed_trades)} Closed, 1 Active)")
         if closed_trades:
             print(f"Closed Trades P&L      : ₹{total_closed_pnl:+.2f}")
-        if active.get("realized_pnl", 0.0) > 0:
-            print(f"Active Locked Profit   : ₹{active['realized_pnl']:+.2f}  (theta locked)")
+        if active.get("realized_pnl", 0.0) != 0:
+            print(f"Active Locked (Pruned) : ₹{active['realized_pnl']:+.2f}  (closed short legs)")
+            print(f"Active Open Legs P&L   : ₹{open_legs_pnl:+.2f}")
         print(f"Active Running P&L     : ₹{current_running_pnl:+.2f}  (Net after brokerage: ₹{active_net_pnl:+.2f})")
-        print(f"Campaign Gross P&L     : ₹{campaign_gross_pnl:+.2f}")
+        print(f"Campaign Gross P&L     : ₹{campaign_gross_pnl:+.2f}  (Net after all charges: ₹{campaign_net_pnl:+.2f})")
         print(f"Cycle Brokerage/Taxes  : ₹{-total_cycle_brokerage:.2f}  ({total_cycle_orders} orders @ ₹25/order)")
         risk_str = f"₹{active['max_loss']:.2f}" if active.get("max_loss") is not None else "Dynamic (Adjustment Protected)"
         print(f"Target                 : ₹{active.get('max_target', 0):.2f}  or Expiry 15:10  |  Risk Limit: {risk_str}")

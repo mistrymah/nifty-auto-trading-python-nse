@@ -508,6 +508,13 @@ class DynamicAdjustmentEngine:
 
         put_layer_active    = any(l.get("label") == "layer_put"  for l in active["legs"])
         call_layer_active   = any(l.get("label") == "layer_call" for l in active["legs"])
+        repair_active       = any("repair" in l.get("label", "") for l in active["legs"])
+
+        if repair_active:
+            decision = "HOLD"
+            reason   = "Credit Repair / Tier-2 Range Extension is already active. Harvesting theta into expiry."
+            print(self.format_output(active, spot, change, greeks, ww_band, be_lower, be_upper, regime, decision, reason, None))
+            return None
 
         decision = "HOLD"
         reason   = (
