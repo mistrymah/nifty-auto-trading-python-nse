@@ -674,15 +674,20 @@ class AdjustmentAnalystAgent:
         Synthesizes a smart adjustment directly aligned with market structure,
         Rule 4 (net credit preference), and persistent self-improvement lessons.
         """
-        # 1. Harvest exhausted opposite wing
+        # 1. Harvest ONLY profitable short legs on the exhausted wing (NEVER lock losses on far-month BUY legs)
         legs = active_trade.get("legs", [])
         closed_legs = []
         closed_realized_pnl = 0.0
 
+        core_calls = [l for l in legs if not l.get("label") and ("CALL" in l["type"] or "CE" in l["type"]) and "SELL" in l["type"]]
+        core_puts  = [l for l in legs if not l.get("label") and ("PUT"  in l["type"] or "PE" in l["type"]) and "SELL" in l["type"]]
+        orig_call_center = max((l["strike"] for l in core_calls), default=int(round(spot / 50) * 50))
+        orig_put_center  = min((l["strike"] for l in core_puts),  default=int(round(spot / 50) * 50))
+
         if direction == "BEAR":
-            # Market crashed: Harvest the decayed Call wing
-            closed_legs = [l for l in legs if ("CALL" in l["type"] or "CE" in l["type"]) and l.get("label") != "convexity_call"]
-            for leg in closed_legs:
+            # Market crashed: Harvest ONLY profitable SELL_CALL legs; keep far BUY_CALL intact for V-reversals
+            candidate_calls = [l for l in legs if ("CALL" in l["type"] or "CE" in l["type"]) and "SELL" in l["type"] and l.get("label") != "convexity_call"]
+            for leg in candidate_calls:
                 opt = next((o for o in chain if o.strike == leg["strike"] and o.expiry == leg.get("expiry", "")), None)
                 if not opt and leg.get("expiry"):
                     try:
@@ -691,11 +696,13 @@ class AdjustmentAnalystAgent:
                     except Exception:
                         pass
                 ltp = opt.call_price if opt and opt.call_price else leg.get("current_ltp", leg["entry_price"])
-                pnl = ((ltp - leg["entry_price"]) if "BUY" in leg["type"] else (leg["entry_price"] - ltp)) * LOT_SIZE * leg.get("qty", 1)
-                closed_realized_pnl += pnl
+                pnl = (leg["entry_price"] - ltp) * LOT_SIZE * leg.get("qty", 1)
+                if pnl > 0:
+                    closed_legs.append(leg)
+                    closed_realized_pnl += pnl
 
-            # Deploy OTM Bear Call Spread for NET CREDIT
-            call_short_strike = int(round((spot + 150) / 50) * 50)
+            # Deploy OTM Bear Call Spread strictly AT OR ABOVE original center so mean reversion never hits max loss
+            call_short_strike = max(int(round((spot + 150) / 50) * 50), orig_call_center)
             call_hedge_strike = call_short_strike + 150
 
             opt_short = next((o for o in chain if o.strike == call_short_strike and o.expiry == near_exp), None)
@@ -713,14 +720,13 @@ class AdjustmentAnalystAgent:
 
             action = "SMART_TIER2_BEAR_REPAIR"
             rationale = (
-                f"Harvested exhausted Call wing (locked ₹{closed_realized_pnl:+.2f}). "
-                f"Sold {call_short_strike}/{call_hedge_strike} CE Bear Credit Spread for ₹{net_credit_inr:+.2f} net credit. "
-                f"ZERO naked far options bought. Neutralizes upside cliff risk completely."
+                f"Harvested profitable short Call(s) (locked ₹{closed_realized_pnl:+.2f}; kept far long Call intact). "
+                f"Sold {call_short_strike}/{call_hedge_strike} CE Bear Credit Spread (>= orig center {orig_call_center}) for ₹{net_credit_inr:+.2f} net credit."
             )
         else:
-            # Market rallied: Harvest decayed Put wing
-            closed_legs = [l for l in legs if ("PUT" in l["type"] or "PE" in l["type"]) and l.get("label") != "convexity_put"]
-            for leg in closed_legs:
+            # Market rallied: Harvest ONLY profitable SELL_PUT legs; keep far BUY_PUT intact for reversals
+            candidate_puts = [l for l in legs if ("PUT" in l["type"] or "PE" in l["type"]) and "SELL" in l["type"] and l.get("label") != "convexity_put"]
+            for leg in candidate_puts:
                 opt = next((o for o in chain if o.strike == leg["strike"] and o.expiry == leg.get("expiry", "")), None)
                 if not opt and leg.get("expiry"):
                     try:
@@ -729,11 +735,13 @@ class AdjustmentAnalystAgent:
                     except Exception:
                         pass
                 ltp = opt.put_price if opt and opt.put_price else leg.get("current_ltp", leg["entry_price"])
-                pnl = ((ltp - leg["entry_price"]) if "BUY" in leg["type"] else (leg["entry_price"] - ltp)) * LOT_SIZE * leg.get("qty", 1)
-                closed_realized_pnl += pnl
+                pnl = (leg["entry_price"] - ltp) * LOT_SIZE * leg.get("qty", 1)
+                if pnl > 0:
+                    closed_legs.append(leg)
+                    closed_realized_pnl += pnl
 
-            # Deploy OTM Bull Put Spread for NET CREDIT
-            put_short_strike = int(round((spot - 150) / 50) * 50)
+            # Deploy OTM Bull Put Spread strictly AT OR BELOW original center so mean reversion never hits max loss
+            put_short_strike = min(int(round((spot - 150) / 50) * 50), orig_put_center)
             put_hedge_strike = put_short_strike - 150
 
             opt_short = next((o for o in chain if o.strike == put_short_strike and o.expiry == near_exp), None)
@@ -751,20 +759,9 @@ class AdjustmentAnalystAgent:
 
             action = "SMART_TIER2_BULL_REPAIR"
             rationale = (
-                f"Harvested exhausted Put wing (locked ₹{closed_realized_pnl:+.2f}). "
-                f"Sold {put_short_strike}/{put_hedge_strike} PE Bull Credit Spread for ₹{net_credit_inr:+.2f} net credit. "
-                f"ZERO naked far options bought. Neutralizes downside cliff risk completely."
+                f"Harvested profitable short Put(s) (locked ₹{closed_realized_pnl:+.2f}; kept far long Put intact). "
+                f"Sold {put_short_strike}/{put_hedge_strike} PE Bull Credit Spread (<= orig center {orig_put_center}) for ₹{net_credit_inr:+.2f} net credit."
             )
-
-        # Log into self-improvement memory
-        self.memory.log_adjustment_event(
-            trade_id=active_trade.get("trade_id", "ACTIVE"),
-            action=action,
-            spot=spot,
-            net_credit_inr=net_credit_inr,
-            is_approved=True,
-            notes=rationale
-        )
 
         return {
             "action": action,

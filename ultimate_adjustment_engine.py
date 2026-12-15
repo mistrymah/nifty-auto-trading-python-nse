@@ -527,21 +527,44 @@ class DynamicAdjustmentEngine:
 
         cal2_result = None
         new_legs    = []
+        pending_closed_legs = []
+        pending_closed_pnl  = 0.0
+
+        # Cooldown check: avoid firing Tier-2 immediately after Tier-1 in the same move/tick
+        tier2_cooldown_ok = True
+        last_adj_str = active.get("last_adjustment_time")
+        if last_adj_str:
+            try:
+                elapsed_mins = (datetime.now() - datetime.fromisoformat(last_adj_str)).total_seconds() / 60.0
+                if elapsed_mins < 30.0:
+                    tier2_cooldown_ok = False
+            except Exception:
+                pass
 
         if delta_breached and be_breached:
             if below_lower_be:
                 if put_layer_active:
-                    # Tier-2 Downside Adjustment: Handed over completely to Smart Adjustment Analyst Agent
-                    from adjustment_analyst_agent import AdjustmentAnalystAgent
-                    analyst = AdjustmentAnalystAgent()
-                    smart_adj = analyst.propose_smart_adjustment(active, spot, chain, "BEAR", near_exp, far_exp)
-                    decision = smart_adj["action"]
-                    reason = smart_adj["rationale"]
-                    new_legs = smart_adj["new_legs"]
-                    if smart_adj.get("closed_legs"):
-                        for cl in smart_adj["closed_legs"]:
-                            active["legs"] = [l for l in active["legs"] if l != cl]
-                        active["realized_pnl"] = active.get("realized_pnl", 0.0) + smart_adj.get("closed_realized_pnl", 0.0)
+                    # Tier-2 ONLY triggers if spot breaches the 2nd Mountain's Lower BE AND cooldown elapsed
+                    layer_puts = [l for l in active["legs"] if l.get("label") == "layer_put"]
+                    cal2_strike = layer_puts[0]["strike"] if layer_puts else spot
+                    cal2_debit_pts = sum(
+                        l["entry_price"] * (1 if "BUY" in l["type"] else -1) for l in layer_puts
+                    )
+                    cal2_be_lower = cal2_strike - max(100.0, abs(cal2_debit_pts))
+
+                    if not tier2_cooldown_ok:
+                        reason = f"Tier-1 Put layer active (cooldown <30m). Holding at {spot:.0f}."
+                    elif spot >= cal2_be_lower:
+                        reason = f"Tier-1 Put layer active; spot ({spot:.0f}) inside 2nd Mountain BE ({cal2_be_lower:.0f}). Holding."
+                    else:
+                        from adjustment_analyst_agent import AdjustmentAnalystAgent
+                        analyst = AdjustmentAnalystAgent()
+                        smart_adj = analyst.propose_smart_adjustment(active, spot, chain, "BEAR", near_exp, far_exp)
+                        decision = smart_adj["action"]
+                        reason = smart_adj["rationale"]
+                        new_legs = smart_adj["new_legs"]
+                        pending_closed_legs = smart_adj.get("closed_legs", [])
+                        pending_closed_pnl = smart_adj.get("closed_realized_pnl", 0.0)
                 else:
                     # 1st Adjustment: LAYER_MOUNTAIN_PUT
                     cal2_result = self._find_cal2_center(be_lower, "PUT", chain, near_exp, far_exp)
@@ -557,17 +580,27 @@ class DynamicAdjustmentEngine:
 
             elif above_upper_be:
                 if call_layer_active:
-                    # Tier-2 Upside Adjustment: Handed over completely to Smart Adjustment Analyst Agent
-                    from adjustment_analyst_agent import AdjustmentAnalystAgent
-                    analyst = AdjustmentAnalystAgent()
-                    smart_adj = analyst.propose_smart_adjustment(active, spot, chain, "BULL", near_exp, far_exp)
-                    decision = smart_adj["action"]
-                    reason = smart_adj["rationale"]
-                    new_legs = smart_adj["new_legs"]
-                    if smart_adj.get("closed_legs"):
-                        for cl in smart_adj["closed_legs"]:
-                            active["legs"] = [l for l in active["legs"] if l != cl]
-                        active["realized_pnl"] = active.get("realized_pnl", 0.0) + smart_adj.get("closed_realized_pnl", 0.0)
+                    # Tier-2 ONLY triggers if spot breaches the 2nd Mountain's Upper BE AND cooldown elapsed
+                    layer_calls = [l for l in active["legs"] if l.get("label") == "layer_call"]
+                    cal2_strike = layer_calls[0]["strike"] if layer_calls else spot
+                    cal2_debit_pts = sum(
+                        l["entry_price"] * (1 if "BUY" in l["type"] else -1) for l in layer_calls
+                    )
+                    cal2_be_upper = cal2_strike + max(100.0, abs(cal2_debit_pts))
+
+                    if not tier2_cooldown_ok:
+                        reason = f"Tier-1 Call layer active (cooldown <30m). Holding at {spot:.0f}."
+                    elif spot <= cal2_be_upper:
+                        reason = f"Tier-1 Call layer active; spot ({spot:.0f}) inside 2nd Mountain BE ({cal2_be_upper:.0f}). Holding."
+                    else:
+                        from adjustment_analyst_agent import AdjustmentAnalystAgent
+                        analyst = AdjustmentAnalystAgent()
+                        smart_adj = analyst.propose_smart_adjustment(active, spot, chain, "BULL", near_exp, far_exp)
+                        decision = smart_adj["action"]
+                        reason = smart_adj["rationale"]
+                        new_legs = smart_adj["new_legs"]
+                        pending_closed_legs = smart_adj.get("closed_legs", [])
+                        pending_closed_pnl = smart_adj.get("closed_realized_pnl", 0.0)
                 else:
                     # 1st Adjustment: LAYER_MOUNTAIN_CALL
                     cal2_result = self._find_cal2_center(be_upper, "CALL", chain, near_exp, far_exp)
@@ -600,7 +633,7 @@ class DynamicAdjustmentEngine:
                     active_trade=active,
                     proposed_action=decision,
                     new_legs=new_legs,
-                    closed_legs=None,
+                    closed_legs=pending_closed_legs or None,
                     spot=spot,
                     chain=chain
                 )
@@ -619,6 +652,8 @@ class DynamicAdjustmentEngine:
                         print(f"   Switching to approved credit-positive legs...")
                         new_legs = alt["action_legs"]
                         decision = alt["name"]
+                        pending_closed_legs = []
+                        pending_closed_pnl = 0.0
                     else:
                         print("   No valid alternative approved. VETO ENFORCED — Holding position.")
                         print("=" * 65 + "\n")
@@ -627,13 +662,20 @@ class DynamicAdjustmentEngine:
             except Exception as e:
                 print(f"⚠️ [ANALYST GATE WARNING] Pre-adjustment verification encountered error: {e}. Proceeding with caution.")
 
+            # Apply approved closed legs AFTER verification gate passes
+            if pending_closed_legs:
+                for cl in pending_closed_legs:
+                    active["legs"] = [l for l in active["legs"] if l != cl]
+                active["realized_pnl"] = active.get("realized_pnl", 0.0) + pending_closed_pnl
+
             net_debit = sum(l["entry_price"] * LOT_SIZE * l.get("qty", 1) * (-1 if "BUY" in l["type"] else 1) for l in new_legs)
             active["legs"].extend(new_legs)
             active["net_credit_debit"] = active.get("net_credit_debit", 0.0) + net_debit
             active["max_target"]       = abs(active["net_credit_debit"]) * 0.7
+            active["last_adjustment_time"] = datetime.now().isoformat()
+            active["total_orders"] = active.get("total_orders", len(active["legs"]) - len(new_legs)) + len(new_legs) + len(pending_closed_legs)
             if decision in ("LAYER_MOUNTAIN_PUT", "LAYER_MOUNTAIN_CALL"):
                 active["strategy"]     = active.get("strategy", "") + "_M_SHAPE"
-                active["total_orders"] = active.get("total_orders", len(active["legs"]) - len(new_legs)) + len(new_legs)
                 print(f"\n[EXECUTED] {decision} — Added Cal 2 at {cal2_result['strike']}. Net debit: ₹{net_debit:.2f}. Strategy → {active['strategy']}")
             else:
                 print(f"\n[EXECUTED] {decision} — Tier-2 Range Extension Active. Net debit: ₹{net_debit:.2f}. Strategy → {active['strategy']}")
