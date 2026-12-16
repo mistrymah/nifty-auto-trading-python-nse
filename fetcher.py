@@ -36,6 +36,16 @@ class OptionData:
     put_theta: float = 0.0
     put_vega: float = 0.0
     put_iv: float = 0.0
+    call_bid: float = 0.0
+    call_ask: float = 0.0
+    call_bid_qty: int = 0
+    call_ask_qty: int = 0
+    call_volume: int = 0
+    put_bid: float = 0.0
+    put_ask: float = 0.0
+    put_bid_qty: int = 0
+    put_ask_qty: int = 0
+    put_volume: int = 0
 
 
 @dataclass
@@ -501,19 +511,24 @@ class UpstoxFetcher:
             "expiry_date": expiry,
         }
         
+        import requests
         max_retries = 5
         delay = 2
         data = {}
         for attempt in range(max_retries):
             try:
-                r = self.session.get(url, params=params, timeout=10)
+                r = self.session.get(url, params=params, timeout=20)
                 r.raise_for_status()
                 data = r.json()
                 break
             except Exception as e:
                 err_str = str(e)
+                is_transient = (
+                    isinstance(e, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+                    or any(code in err_str for code in ("429", "500", "502", "503", "504", "timed out", "Connection"))
+                )
                 print(f"Error in get_option_chain (attempt {attempt+1}/{max_retries}): {e}")
-                if ("429" in err_str or "500" in err_str or "502" in err_str or "503" in err_str or "504" in err_str) and attempt < max_retries - 1:
+                if is_transient and attempt < max_retries - 1:
                     print(f"Retrying option chain in {delay}s (attempt {attempt+1}/{max_retries})...")
                     time.sleep(delay)
                     delay *= 1.5
@@ -562,6 +577,16 @@ class UpstoxFetcher:
                     put_theta=get_greek(put_greeks, "theta"),
                     put_vega=get_greek(put_greeks, "vega"),
                     put_iv=get_greek(put_greeks, "iv"),
+                    call_bid=get_greek(call_market, "bid_price"),
+                    call_ask=get_greek(call_market, "ask_price"),
+                    call_bid_qty=int(get_greek(call_market, "bid_qty")),
+                    call_ask_qty=int(get_greek(call_market, "ask_qty")),
+                    call_volume=int(get_greek(call_market, "volume")),
+                    put_bid=get_greek(put_market, "bid_price"),
+                    put_ask=get_greek(put_market, "ask_price"),
+                    put_bid_qty=int(get_greek(put_market, "bid_qty")),
+                    put_ask_qty=int(get_greek(put_market, "ask_qty")),
+                    put_volume=int(get_greek(put_market, "volume")),
                 )
             )
         return results
